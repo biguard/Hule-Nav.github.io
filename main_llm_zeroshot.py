@@ -35,11 +35,12 @@ from model import Semantic_Mapping, FeedforwardNet
 from envs.utils.fmm_planner import FMMPlanner
 from envs import make_vec_envs
 from arguments import get_args
-import algo
+# import algo
+import matplotlib.pyplot as plt
 
 from constants import category_to_id, hm3d_category, category_to_id_gibson
-
 import envs.utils.pose as pu
+from llm_utils.gpt4 import get_gpt4
 
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -420,6 +421,8 @@ def main():
 
 
         lm_model.eval()
+        # print("GPT2:")
+        print(lm_model.eval())
         lm_model = lm_model.to(device)
 
         def scoring_fxn(text):
@@ -468,7 +471,7 @@ def main():
     scoring_fxn = configure_lm("GPT2-large")
 
     ### LLM 
-    def construct_dist(objs):
+    def construct_dist(objs,cname):
         query_str = "A room containing "
         for ob in objs:
             query_str += ob + ", "
@@ -478,6 +481,7 @@ def main():
         for label in category_to_id:
             TEMP_STR = query_str + " "
             TEMP_STR += label + "."
+            # get_gpt4(TEMP_STR,cname)
 
             score = scoring_fxn(TEMP_STR)
             TEMP.append(score)
@@ -521,8 +525,9 @@ def main():
 
 
     actions = torch.randn(num_scenes, 2)*6
-    # print("actions: ", actions.shape)
+    # print(actions)
     cpu_actions = nn.Sigmoid()(actions).cpu().numpy()
+    # print(cpu_actions)
     global_goals = [[int(action[0] * local_w), int(action[1] * local_h)]
                     for action in cpu_actions]
     global_goals = [[min(x, int(local_w - 1)), min(y, int(local_h - 1))]
@@ -550,6 +555,56 @@ def main():
                                                 ].argmax(0).cpu().numpy()
 
     obs, _, done, infos = envs.plan_act_and_preprocess(planner_inputs)
+    # print(obs)
+    # image = obs[e]['image']
+    # plt.imshow(image)
+    # plt.title(f"Scene {e} Image")
+    # plt.show()
+
+    # actions = torch.zeros(num_scenes, 2).to(device)
+    # actions[:, 1] = 4
+    #
+    # rotation_increment = np.pi / 5
+    #
+    # current_angles = np.zeros(num_scenes)
+    #
+    # for step in range(10):
+    #     print(actions)
+    #     # print("actions: ", actions.shape)
+    #     cpu_actions = nn.Sigmoid()(actions).cpu().numpy()
+    #     print(cpu_actions)
+    #
+    #     # Update the current angles
+    #     current_angles += rotation_increment
+    #
+    #     # Calculate new global goals based on the current angles
+    #     global_goals = [
+    #         [int(local_w / 2 + (local_w / 2) * np.cos(angle)), int(local_h / 2 + (local_h / 2) * np.sin(angle))]
+    #         for angle in current_angles]
+    #     global_goals = [[min(x, int(local_w - 1)), min(y, int(local_h - 1))]
+    #                     for x, y in global_goals]
+    #
+    #     goal_maps = [np.zeros((local_w, local_h)) for _ in range(num_scenes)]
+    #
+    #     for e in range(num_scenes):
+    #         goal_maps[e][global_goals[e][0], global_goals[e][1]] = 1
+    #
+    #     planner_inputs = [{} for e in range(num_scenes)]
+    #     for e, p_input in enumerate(planner_inputs):
+    #         p_input['map_pred'] = local_map[e, 0, :, :].cpu().numpy()
+    #         p_input['exp_pred'] = local_map[e, 1, :, :].cpu().numpy()
+    #         p_input['pose_pred'] = planner_pose_inputs[e]
+    #         p_input['goal'] = goal_maps[e]  # global_goals[e]
+    #         p_input['map_target'] = target_point_map[e]  # global_goals[e]
+    #         p_input['new_goal'] = 1
+    #         p_input['found_goal'] = 0
+    #         p_input['wait'] = wait_env[e] or finished[e]
+    #         if args.visualize or args.print_images:
+    #             p_input['map_edge'] = target_edge_map[e]
+    #             local_map[e, -1, :, :] = 1e-5
+    #             p_input['sem_map_pred'] = local_map[e, 4:, :, :].argmax(0).cpu().numpy()
+    #
+    #     obs, _, done, infos = envs.plan_act_and_preprocess(planner_inputs)
 
     start = time.time()
     g_reward = 0
@@ -711,9 +766,18 @@ def main():
                 target_edge[target_edge!=1.0]=0.0
 
                 local_pose_map = [local_pose[e][1]*100/args.map_resolution, local_pose[e][0]*100/args.map_resolution]
-                target_edge_map[e], target_point_map[e], Goal_score = remove_small_points(_local_ob_map, target_edge, 4, local_pose_map) 
-  
+                target_edge_map[e], target_point_map[e], Goal_score = remove_small_points(_local_ob_map, target_edge, 4, local_pose_map)
 
+                # plt.imshow(_local_ob_map, cmap='gray')
+                # plt.title("_local_ob_map")
+                # plt.show()
+                #
+                # # 可视化 target_point_map[e]
+                # plt.imshow(local_ex_map[e], cmap='gray')
+                # plt.title("local_ex_map[e]")
+                # plt.show()
+                #
+                #
 
                 local_ob_map[e]=np.zeros((local_w,
                         local_h))
@@ -741,9 +805,10 @@ def main():
                             objs_list.append(hm3d_category[se_cn])
 
                     if len(objs_list)>0 and found_goal[e] == 0:
-                        ref_dist = F.softmax(construct_dist(objs_list),
+                        ref_dist = F.softmax(construct_dist(objs_list,cname),
                                             dim=0).to(device)
                         new_dist = ref_dist
+                        print(new_dist)
 
                         # for obj in objs_list:
                         #     if obj in category_to_id:
@@ -753,7 +818,8 @@ def main():
                         # frontier_score_list[e].append(new_dist) 
                         frontier_score_list[e].append(new_dist[category_to_id.index(cname)]) 
                     else:
-                        frontier_score_list[e].append(Goal_score[lay]/max(Goal_score) * 0.1 + 0.1) 
+                        frontier_score_list[e].append(Goal_score[lay]/max(Goal_score) * 0.1 + 0.1)
+                print(frontier_score_list[e])
 
 
             # ------------------------------------------------------------------
@@ -824,6 +890,7 @@ def main():
 
                 # print("Don't Find the edge")
 
+
             cn = infos[e]['goal_cat_id'] + 4
             if local_map[e, cn, :, :].sum() != 0.:
                 # print("Find the target")
@@ -835,12 +902,23 @@ def main():
                 local_goal_maps[e] = find_big_connect(cat_semantic_scores)
                 found_goal[e] = 1
 
+        # plt.imshow(target_point_map[e], cmap='gray')
+        # plt.title("target_point_map[e]")
+        # plt.show()
+        #
+        # # 可视化 target_point_map[e]
+        # plt.imshow(local_goal_maps[e], cmap='gray')
+        # plt.title("local_goal_maps[e]")
+        # plt.show()
+
         # ------------------------------------------------------------------
 
         # ------------------------------------------------------------------
         # Take action and get next observation
+
         planner_inputs = [{} for e in range(num_scenes)]
         for e, p_input in enumerate(planner_inputs):
+            print(step)
             # planner_pose_inputs[e, 3:] = [0, local_w, 0, local_h]
             p_input['map_pred'] = local_map[e, 0, :, :].cpu().numpy()
             p_input['exp_pred'] = local_map[e, 1, :, :].cpu().numpy()
@@ -855,7 +933,7 @@ def main():
                 local_map[e, -1, :, :] = 1e-5
                 p_input['sem_map_pred'] = local_map[e, 4:, :,
                                                 :].argmax(0).cpu().numpy()
-   
+
 
         obs, fail_case, done, infos = envs.plan_act_and_preprocess(planner_inputs)
         # ------------------------------------------------------------------

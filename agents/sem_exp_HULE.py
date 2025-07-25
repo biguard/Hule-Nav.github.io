@@ -6,7 +6,7 @@ import skimage.morphology
 from PIL import Image
 from torchvision import transforms
 import time
-
+import matplotlib.colors as mcolors
 from envs.utils.fmm_planner import FMMPlanner
 from envs.habitat.objectgoal_env import ObjectGoal_Env
 from envs.habitat.objectgoal_env21 import ObjectGoal_Env21
@@ -20,7 +20,7 @@ from constants import mp_categories_mapping
 import torch
 
 
-class Sem_Exp_Env_Agent(ObjectGoal_Env21):
+class Sem_Exp_Env_Agent(ObjectGoal_Env):
     """The Sem_Exp environment agent class. A seperate Sem_Exp_Env_Agent class
     object is used for each environment thread.
 
@@ -80,6 +80,8 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
         self.fail_case['exploration'] = 0
 
         self.eve_angle = 0
+
+        self.image_counter = 0
 
     def reset(self):
         args = self.args
@@ -148,20 +150,24 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
             goal = planner_inputs['goal']
             if np.sum(goal == 1) == 1 and self.args.task_config == "tasks/objectnav_gibson.yaml":
                 frontier_loc = np.where(goal == 1)
-                self.info["g_reward"] = self.get_llm_distance(planner_inputs["map_target"], frontier_loc)
+                # self.info["g_reward"] = self.get_llm_distance(planner_inputs["map_target"], frontier_loc)
 
             # self.collision_map = np.zeros(self.visited.shape)
             self.info['clear_flag'] = 0
 
+
         action = self._plan(planner_inputs)
+
 
         # c_time = time.time()
         # ss_time = c_time - s_time
         # print('plan map: %.3f秒'%ss_time) 0.19
 
-        if self.collision_n > 20 or self.replan_count > 26:
+        if self.collision_n > 30 or self.replan_count > 26:
             self.info['clear_flag'] = 1
             self.collision_n = 0
+
+
 
         if self.args.visualize or self.args.print_images:
             self._visualize(planner_inputs)
@@ -169,7 +175,12 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
         if action >= 0:
 
             # act
-            action = {'action': action}
+            if "action" in planner_inputs:
+                action_num = int(planner_inputs["action"])
+                action = {'action': action_num}
+            else :
+                action = {'action': action}
+
             obs, rew, done, info = super().step(action)
 
             if done and self.info['success'] == 0:
@@ -321,13 +332,19 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
             if eve_start_y > map_pred.shape[0]: eve_start_y = map_pred.shape[0] 
             if eve_start_x < 0: eve_start_x = 0 
             if eve_start_y < 0: eve_start_y = 0 
-            if exp_pred[eve_start_x, eve_start_y] == 0 and self.eve_angle > -60:
-                action = 5
-                self.eve_angle -= 30
-            elif exp_pred[eve_start_x, eve_start_y] == 1 and self.eve_angle < 0:
-                action = 4
-                self.eve_angle += 30
-            elif relative_angle > self.args.turn_angle / 2.:
+            # if exp_pred[eve_start_x, eve_start_y] == 0 and self.eve_angle > -60:
+            #     action = 5
+            #     self.eve_angle -= 30
+            # elif exp_pred[eve_start_x, eve_start_y] == 1 and self.eve_angle < 0:
+            #     action = 4
+            #     self.eve_angle += 30
+            # elif relative_angle > self.args.turn_angle / 2.:
+            #     action = 3  # Right
+            # elif relative_angle < -self.args.turn_angle / 2.:
+            #     action = 2  # Left
+            # else:
+            #     action = 1  # Forward
+            if relative_angle > self.args.turn_angle / 2.:
                 action = 3  # Right
             elif relative_angle < -self.args.turn_angle / 2.:
                 action = 2  # Left
@@ -420,6 +437,15 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
         state = np.concatenate((rgb, depth, sem_seg_pred),
                                axis=2).transpose(2, 0, 1)
 
+
+        # # get rbg_obs
+        # save_path = f'/home/hpl/PycharmProjects/pythonProject/navigation/L3MVN/tmp/output_obs/obs_{self.image_counter}.jpg'
+        # new_width, new_height = 800, 600
+        # resized_image = cv2.resize(cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2BGR), (new_width, new_height))
+        # cv2.imshow('RGB Image', resized_image)
+        # cv2.imwrite(save_path, resized_image)
+        # self.image_counter+=1
+
         return state
 
     def _preprocess_depth(self, depth, min_d, max_d):
@@ -498,18 +524,19 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
 
         goal_mask = goal_mat == 1
         sem_map[goal_mask] = 4
-        if np.sum(goal) == 1:
-            f_pos = np.argwhere(goal == 1)
-            # fmb = get_frontier_boundaries((f_pos[0][0], f_pos[0][1]))
-            # goal_fmb = skimage.draw.circle_perimeter(int((fmb[0]+fmb[1])/2), int((fmb[2]+fmb[3])/2), 23)
-            goal_fmb = skimage.draw.circle_perimeter(f_pos[0][0], f_pos[0][1], local_w/4-2)
-            goal_fmb[0][goal_fmb[0] > local_w-1] = local_w-1
-            goal_fmb[1][goal_fmb[1] > local_w-1] = local_w-1
-            goal_fmb[0][goal_fmb[0] < 0] = 0
-            goal_fmb[1][goal_fmb[1] < 0] = 0
-            # goal_fmb[goal_fmb < 0] =0
-            goal_mask[goal_fmb[0], goal_fmb[1]] = 1
-            sem_map[goal_mask] = 4
+        # if np.sum(goal) == 1:
+        #     f_pos = np.argwhere(goal == 1)
+        #     # fmb = get_frontier_boundaries((f_pos[0][0], f_pos[0][1]))
+        #     # goal_fmb = skimage.draw.circle_perimeter(int((fmb[0]+fmb[1])/2), int((fmb[2]+fmb[3])/2), 23)
+        #     # goal_fmb = skimage.draw.circle_perimeter(f_pos[0][0], f_pos[0][1], local_w/4-2)
+        #     goal_fmb = skimage.draw.circle_perimeter(f_pos[0][0], f_pos[0][1], int(local_w / 4 - 2))
+        #     goal_fmb[0][goal_fmb[0] > local_w-1] = local_w-1
+        #     goal_fmb[1][goal_fmb[1] > local_w-1] = local_w-1
+        #     goal_fmb[0][goal_fmb[0] < 0] = 0
+        #     goal_fmb[1][goal_fmb[1] < 0] = 0
+        #     # goal_fmb[goal_fmb < 0] =0
+        #     goal_mask[goal_fmb[0], goal_fmb[1]] = 1
+        #     sem_map[goal_mask] = 4
 
 
         color_pal = [int(x * 255.) for x in color_palette]
@@ -543,6 +570,7 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
         if args.visualize:
             # Displaying the image
             cv2.imshow("Thread {}".format(self.rank), self.vis_image)
+            cv2.imshow('RGB Image', self.rgb_vis)
             cv2.waitKey(1)
 
         if args.print_images:
@@ -551,4 +579,125 @@ class Sem_Exp_Env_Agent(ObjectGoal_Env21):
                 self.rank, self.episode_no, self.timestep)
             cv2.imwrite(fn, self.vis_image)
 
+            fn = '{}/episodes/thread_{}/eps_{}/{}-{}-obs_image-{}.png'.format(
+                dump_dir, self.rank, self.episode_no,
+                self.rank, self.episode_no, self.timestep)
+            cv2.imwrite(fn, self.rgb_vis)
 
+    # def _visualize(self, inputs):
+    #     args = self.args
+    #     dump_dir = "{}/dump/{}/".format(args.dump_location, args.exp_name)
+    #     ep_dir = '{}/episodes/thread_{}/eps_{}/'.format(dump_dir, self.rank, self.episode_no)
+    #     if not os.path.exists(ep_dir):
+    #         os.makedirs(ep_dir)
+    #
+    #     local_w = inputs['map_pred'].shape[0]
+    #
+    #     map_pred = inputs['map_pred']
+    #     exp_pred = inputs['exp_pred']
+    #     map_edge = inputs['map_edge']
+    #     start_x, start_y, start_o, gx1, gx2, gy1, gy2 = inputs['pose_pred']
+    #
+    #     goal = inputs['goal']
+    #     sem_map = inputs['sem_map_pred']
+    #     local_value_map = inputs['local_value_map']
+    #
+    #     gx1, gx2, gy1, gy2 = int(gx1), int(gx2), int(gy1), int(gy2)
+    #
+    #     sem_map += 5
+    #
+    #     no_cat_mask = sem_map == 20
+    #     map_mask = np.rint(map_pred) == 1
+    #     exp_mask = np.rint(exp_pred) == 1
+    #     vis_mask = self.visited_vis[gx1:gx2, gy1:gy2] == 1
+    #     edge_mask = map_edge == 1
+    #
+    #     sem_map[no_cat_mask] = 0
+    #     m1 = np.logical_and(no_cat_mask, exp_mask)
+    #     sem_map[m1] = 2
+    #
+    #     m2 = np.logical_and(no_cat_mask, map_mask)
+    #     sem_map[m2] = 1
+    #
+    #     sem_map[vis_mask] = 3
+    #     sem_map[edge_mask] = 3
+    #
+    #     selem = skimage.morphology.disk(4)
+    #     goal_mat = 1 - skimage.morphology.binary_dilation(goal, selem) != True
+    #
+    #     goal_mask = goal_mat == 1
+    #     sem_map[goal_mask] = 4
+    #
+    #     # Rest of the original code
+    #     sem_map_vis = Image.new("P", (sem_map.shape[1], sem_map.shape[0]))
+    #     sem_map_vis.putpalette([int(x * 255.) for x in color_palette])
+    #     sem_map_vis.putdata(sem_map.flatten().astype(np.uint8))
+    #     sem_map_vis = sem_map_vis.convert("RGB")
+    #     sem_map_vis = np.flipud(sem_map_vis)
+    #
+    #     sem_map_vis = sem_map_vis[:, :, [2, 1, 0]]
+    #     sem_map_vis = cv2.resize(sem_map_vis, (480, 480), interpolation=cv2.INTER_NEAREST)
+    #     self.vis_image[50:530, 15:655] = self.rgb_vis
+    #     self.vis_image[50:530, 670:1150] = sem_map_vis
+    #
+    #     # Add local_value_map values to the visualization
+    #     if local_value_map is not None:
+    #         # Sum over the three dimensions
+    #         local_value_map_sum = local_value_map.sum(dim=1).cpu().numpy()
+    #
+    #         # Resize local_value_map_sum to match sem_map_vis
+    #         local_value_map_resized = cv2.resize(local_value_map_sum, (480, 480), interpolation=cv2.INTER_NEAREST)
+    #
+    #         # Normalize the values
+    #         norm = mcolors.Normalize(vmin=0, vmax=np.max(local_value_map_resized))
+    #         local_value_map_normalized = norm(local_value_map_resized)
+    #
+    #         # Define colors and colormap
+    #         colors = [(1, 1, 1, 0), (1, 1, 0, 0.5), (1, 0, 0, 0.7)]
+    #         n_bins = 100
+    #         cmap_name = 'blue_white_red'
+    #         cm = mcolors.LinearSegmentedColormap.from_list(cmap_name, colors, N=n_bins)
+    #
+    #         # Get the colored map
+    #         local_value_map_colored = cm(local_value_map_normalized)[:, :, :3] * 255
+    #         local_value_map_colored = local_value_map_colored.astype(np.uint8)
+    #
+    #         # Find coordinates where value > 0
+    #         coords_y, coords_x = np.where(local_value_map_resized > 0)
+    #
+    #         for y, x in zip(coords_y, coords_x):
+    #             pos = (
+    #                 (x - gy1) * 480 / map_pred.shape[0],
+    #                 (map_pred.shape[1] - y  + gx1) * 480 / map_pred.shape[1]
+    #             )
+    #             contour = np.array([[[int(pos[0]) + 670, int(pos[1]) + 50]]], dtype=np.int32)
+    #             # print(contour)
+    #             color = tuple(local_value_map_colored[y, x].tolist())
+    #             cv2.drawContours(self.vis_image, [contour], 0, color, -1)
+    #
+    #     pos = (
+    #         (start_x * 100. / args.map_resolution - gy1) * 480 / map_pred.shape[0],
+    #         (map_pred.shape[1] - start_y * 100. / args.map_resolution + gx1) * 480 / map_pred.shape[1],
+    #         np.deg2rad(-start_o)
+    #     )
+    #     print(pos)
+    #     agent_arrow = vu.get_contour_points(pos, origin=(670, 50), size=10)
+    #     print(start_x,start_y)
+    #     print(agent_arrow)
+    #     color = (int(color_palette[11] * 255), int(color_palette[10] * 255), int(color_palette[9] * 255))
+    #     cv2.drawContours(self.vis_image, [agent_arrow], 0, color, -1)
+    #
+    #     if args.visualize:
+    #         # Displaying the image
+    #         cv2.imshow("Thread {}".format(self.rank), self.vis_image)
+    #         cv2.imshow('RGB Image', self.rgb_vis)
+    #         cv2.waitKey(1)
+    #
+    #     if args.print_images:
+    #         fn = '{}/episodes/thread_{}/eps_{}/{}-{}-Vis-{}.png'.format(dump_dir, self.rank, self.episode_no, self.rank,
+    #                                                                     self.episode_no, self.timestep)
+    #         cv2.imwrite(fn, self.vis_image)
+    #
+    #         fn = '{}/episodes/thread_{}/eps_{}/{}-{}-obs_image-{}.png'.format(dump_dir, self.rank, self.episode_no,
+    #                                                                           self.rank, self.episode_no, self.timestep)
+    #         cv2.imwrite(fn, self.rgb_vis)
