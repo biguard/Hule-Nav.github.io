@@ -801,17 +801,17 @@ def main():
                     if len(turnover_logs[e]) > 5:
                         print(turnover_logs[e])
                         cname = infos[e]['goal_name']
-                        # result = get_gpt4(cname, turnover_logs[e], episode[e], e, args.exp_name)
-                        result = {
-                            "-30.0": 0.0,
-                            "-90.0": 0.0,
-                            "-150.0": 0.0,
-                            "150.0": 0.0,
-                            "90.0": 0.0,
-                            "30.0": 0.0,
-                            "reason": "",
-                            "find_the_goal": "no"
-                        }
+                        result = get_gpt4(cname, turnover_logs[e], episode[e], e, args.exp_name)
+                        # result = {
+                        #     "-30.0": 0.0,
+                        #     "-90.0": 0.0,
+                        #     "-150.0": 0.0,
+                        #     "150.0": 0.0,
+                        #     "90.0": 0.0,
+                        #     "30.0": 0.0,
+                        #     "reason": "",
+                        #     "find_the_goal": "no"
+                        # }
 
                         if result:
                             for angle_str, value in result.items():
@@ -821,7 +821,8 @@ def main():
                                     increase_local_map = log_entry['increase_local_map']
                                     current_values = local_value_map[e][0][increase_local_map > 0]
                                     if current_values.numel() > 0:
-                                        updated_values = (current_values + value) / 2.0
+                                        # updated_values = (current_values + value) / 2.0
+                                        updated_values = current_values*0.3+value*0.7
                                     else:
                                         updated_values = value
                                     local_value_map[e][0][increase_local_map > 0] = updated_values

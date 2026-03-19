@@ -91,7 +91,7 @@ def main():
     # Logging and loss variables
     num_scenes = args.num_processes
     num_episodes = int(args.num_eval_episodes)
-    device = args.device = torch.device("cuda:0" if args.cuda else "cpu")
+    device = args.device = torch.device("cuda:2" if args.cuda else "cpu")
 
     g_masks = torch.ones(num_scenes).float().to(device)
     step_masks = torch.zeros(num_scenes).float().to(device)
@@ -1069,7 +1069,7 @@ def main():
             else:
                 stuck_counters[e] = 0
             previous_goal[e] = tuple(current_goal)
-            if stuck_counters[e] > 40 and turn_around_step[e]>12:
+            if stuck_counters[e] > 400 and turn_around_step[e]>12:
                 escape_actions[e] = escape_collision(episode_step[e]-1, episode[e], e, args.exp_name)
                 escape_actions[e] = escape_actions[e] or []
                 stuck_counters[e] = 0

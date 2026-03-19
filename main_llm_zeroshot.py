@@ -40,7 +40,7 @@ import matplotlib.pyplot as plt
 
 from constants import category_to_id, hm3d_category, category_to_id_gibson
 import envs.utils.pose as pu
-from llm_utils.gpt4 import get_gpt4
+
 
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -936,6 +936,11 @@ def main():
 
 
         obs, fail_case, done, infos = envs.plan_act_and_preprocess(planner_inputs)
+        print(obs)
+        image = obs[e]['image']
+        plt.imshow(image)
+        plt.title(f"Scene {e} Image")
+        plt.show()
         # ------------------------------------------------------------------
 
         # ------------------------------------------------------------------

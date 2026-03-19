@@ -538,6 +538,18 @@ class VectorEnv:
         self._is_waiting = False
         return np.stack(obs), rews, np.stack(dones), infos
 
+    def turn_right(self, inputs):
+        self._assert_not_closed()
+        self._is_waiting = True
+        for e, write_fn in enumerate(self._connection_write_fns):
+            write_fn((PLAN_ACT_AND_PREPROCESS, inputs[e]))
+        results = []
+        for read_fn in self._connection_read_fns:
+            results.append(read_fn())
+        obs, rews, dones, infos = zip(*results)
+        self._is_waiting = False
+        return np.stack(obs), rews, np.stack(dones), infos
+
     def _assert_not_closed(self):
         assert not self._is_closed, "Trying to operate on a SubprocVecEnv after calling close()"
 

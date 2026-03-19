@@ -419,9 +419,11 @@ class ObjectGoal_Env(habitat.RLEnv):
         se = list(set(semantic.ravel()))
         # print(se) # []
         for i in range(len(se)):
-            if self.scene.objects[se[i]] is not None and self.scene.objects[se[i]].category.name() in coco_categories:
-                # print(self.scene.objects[se[i]].id) 
-                # print(self.scene.objects[se[i]].category.index()) 
+            if se[i] >= len(self.scene.objects):
+                semantic[semantic==se[i]] = 40
+            elif self.scene.objects[se[i]] is not None and self.scene.objects[se[i]].category.name() in coco_categories:
+                # print(self.scene.objects[se[i]].id)
+                # print(self.scene.objects[se[i]].category.index())
                 # print(type(self.scene.objects[se[i]].category.index()) ) # int
                 semantic[semantic==se[i]] = coco_categories[self.scene.objects[se[i]].category.name()]+1
                 # print(self.scene.objects[se[i]+1].category.name())

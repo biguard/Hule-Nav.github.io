@@ -47,6 +47,12 @@ def _get_scenes_from_folder(content_dir):
         if filename.endswith(scene_dataset_ext):
             scene = filename[: -len(scene_dataset_ext) + 4]
             scenes.append(scene)
+    # scenes=['Markleeville.glb', 'Wiconisco.glb']
+    scenes = ['Markleeville.glb']
+    # 0: ['Collierville.glb', 'Corozal.glb', 'Darden.glb', 'Markleeville.glb', 'Wiconisco.glb']
+    # scenes =['cvZr5TUy5C5', 'mL8ThkuaVTM', 'mv2HUxq3B53', 'p53SfW6mjZe',
+    #     'q3zU7Yy5E5s', 'qyAac8rV8Zk', 'svBbv1Pavdk', 'wcojb4TFT35', 'ziup5kvtCCR', 'zt1RVoi7PcG']
+
     scenes.sort()
     return scenes
 
@@ -82,6 +88,7 @@ def construct_envs(args):
             scene_split_sizes[i] += 1
 
     print("Scenes per thread:")
+
     for i in range(args.num_processes):
         config_env = cfg_env(config_paths=["envs/habitat/configs/"
                                            + args.task_config])

@@ -96,7 +96,7 @@ class ObjectGoal_Env21(habitat.RLEnv):
                          evaluation metric info
         """
         args = self.args
-        # new_scene = self.episode_no % args.num_train_episodes == 0
+        new_scene = self.episode_no % args.num_train_episodes == 0
 
 
         self.episode_no += 1
@@ -109,6 +109,10 @@ class ObjectGoal_Env21(habitat.RLEnv):
 
         # if new_scene:
         obs = super().reset()
+        # if new_scene:
+        #     # obs = super().reset()
+        #     self.scene_name = self.habitat_env.sim.curr_scene_name
+        #     print("Changing scene: {}/{}".format(self.rank, self.scene_name))
         start_height = 0
         self.scene = self._env.sim.semantic_annotations()
         # start_height = self._env.current_episode.start_position[1]
@@ -215,10 +219,17 @@ class ObjectGoal_Env21(habitat.RLEnv):
         se = list(set(semantic.ravel()))
         # print(se) # []
         for i in range(len(se)):
-            if self.scene.objects[se[i]].category.name() in self.hm3d_semantic_mapping:
+            if se[i] >= len(self.scene.objects):
+                hm3d_category_name = "Unknown"
+            elif self.scene.objects[se[i]].category.name() in self.hm3d_semantic_mapping:
                 hm3d_category_name = self.hm3d_semantic_mapping[self.scene.objects[se[i]].category.name()]
             else:
                 hm3d_category_name = self.scene.objects[se[i]].category.name()
+
+            # if self.scene.objects[se[i]].category.name() in self.hm3d_semantic_mapping:
+            #     hm3d_category_name = self.hm3d_semantic_mapping[self.scene.objects[se[i]].category.name()]
+            # else:
+            #     hm3d_category_name = self.scene.objects[se[i]].category.name()
 
             if hm3d_category_name in mp3d_category_id:
                 # print("sum: ", np.sum(sem_output[sem_output==se[i]])/se[i])

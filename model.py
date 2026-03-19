@@ -176,6 +176,8 @@ class Semantic_Mapping(nn.Module):
         diff_ob_ex[diff_ob_ex>0.8] = 1.0
         diff_ob_ex[diff_ob_ex!=1.0] = 0.0
 
+
+        # translated = F.pad(translated, (0, 0, 0, 0, 0, 3))
         maps2 = torch.cat((maps_last.unsqueeze(1), translated.unsqueeze(1)), 1)
 
         map_pred, _ = torch.max(maps2, 1)

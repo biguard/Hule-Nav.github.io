@@ -91,7 +91,7 @@ def main():
     # Logging and loss variables
     num_scenes = args.num_processes
     num_episodes = int(args.num_eval_episodes)
-    device = args.device = torch.device("cuda:3" if args.cuda else "cpu")
+    device = args.device = torch.device("cuda:0" if args.cuda else "cpu")
 
     g_masks = torch.ones(num_scenes).float().to(device)
     step_masks = torch.zeros(num_scenes).float().to(device)
@@ -802,6 +802,17 @@ def main():
                         print(turnover_logs[e])
                         cname = infos[e]['goal_name']
                         result = get_gpt4(cname, turnover_logs[e], episode[e], e, args.exp_name)
+                        # result = {
+                        #     "-30.0": 0.0,
+                        #     "-90.0": 0.0,
+                        #     "-150.0": 0.0,
+                        #     "150.0": 0.0,
+                        #     "90.0": 0.0,
+                        #     "30.0": 0.0,
+                        #     "reason": "",
+                        #     "find_the_goal": "no"
+                        # }
+
                         if result:
                             for angle_str, value in result.items():
                                 angle = float(angle_str)
@@ -1083,6 +1094,7 @@ def main():
 
             # print(obs)
             cn = infos[e]['goal_cat_id'] + 4
+            # target_confirmed[e] = True
             if not target_confirmed[e] and found_goal[e] == 1 :
                 if not vlm_confirm_target(infos[e]['goal_name'], episode_step[e] - 1, episode[e], e, args.exp_name):
                     local_map[e, cn, :, :].fill_(0.)
@@ -1090,6 +1102,7 @@ def main():
                     escape_actions[e]=[3,1]
                 else:
                     target_confirmed[e] = True
+
             if local_map[e, cn, :, :].sum() != 0.:
                 print("Find the target")
                 cat_semantic_map = local_map[e, cn, :, :].cpu().numpy()
@@ -1109,7 +1122,7 @@ def main():
                     turn_around[e]=is_path_clear_to_any_target_point(current_pose[e], target_point_map[e],
                                                  local_map[e][0].cpu().numpy(), seen_points)
                     if turn_around_step[e]>12  and len(escape_actions[e]) == 0 :
-                        if turn_around_step[e]>39:
+                        if turn_around_step[e]>39: #39
                             turn_around_step[e] = 0
                         elif gpt4_result_x[e] is None and gpt4_result_y[e] is None and turn_around_step[e]>25:
                             turn_around_step[e] = 0

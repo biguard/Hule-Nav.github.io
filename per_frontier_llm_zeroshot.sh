@@ -18,7 +18,7 @@ srun python main_llm_zeroshot.py --split val --eval 1 --auto_gpu_config 0 \
 -n 5 --num_eval_episodes 400 --num_processes_on_first_gpu 5 \
 --use_gtsem 0 --num_local_steps 10 --exp_name exp_llm_hm_zeroshot_
 
-# python main_llm_zeroshot.py  \
+# python main_with_gpt40.py  \
 # --split val \
 # --eval 1 \
 # --auto_gpu_config 0 \

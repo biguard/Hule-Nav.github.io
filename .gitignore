@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE
+.idea/
+.vscode/
+.env
+
+# Logs / outputs
+logs*/
+nohup.out
+runs/
+responses/
+.tmp/
+tmp/
+
+# Data / datasets
+data/
+*.tar.gz
+*.zip
+
+# Large model weights / checkpoints
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Maps / artifacts
+obstacle_map_*.txt
+
+# Third-party code copies (prefer submodule or install)
+detectron2/
+detectron2_all/
+
+# OS
+.DS_Store

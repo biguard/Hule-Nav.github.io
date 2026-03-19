@@ -59,7 +59,7 @@ def init_vis_image(goal_name, legend):
     vis_image[530, 670:1150] = color
 
     # draw legend
-    lx, ly, _ = legend.shape
-    vis_image[537:537 + lx, 155:155 + ly, :] = legend
+    # lx, ly, _ = legend.shape
+    # vis_image[537:537 + lx, 155:155 + ly, :] = legend
 
     return vis_image

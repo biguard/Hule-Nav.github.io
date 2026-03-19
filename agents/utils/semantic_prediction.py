@@ -162,6 +162,7 @@ class VisualizationDemo(object):
             vis_output (VisImage): the visualized image output.
         """
         vis_output = None
+        "import torch; print(torch.__version__); import torchvision; print(torchvision.__version__)"
         all_predictions = self.predictor(image_list)
         # Convert image from OpenCV BGR format to Matplotlib RGB format.
 

@@ -15,15 +15,15 @@ def get_args():
                         help="""how many training processes to use (default:5)
                                 Overridden when auto_gpu_config=1
                                 and training on gpus""")
-    parser.add_argument('--num_processes_per_gpu', type=int, default=6)
-    parser.add_argument('--num_processes_on_first_gpu', type=int, default=1)
+    parser.add_argument('--num_processes_per_gpu', type=int, default=5)
+    parser.add_argument('--num_processes_on_first_gpu', type=int, default=5)
     parser.add_argument('--eval', type=int, default=0,
                         help='0: Train, 1: Evaluate (default: 0)')
     parser.add_argument('--num_training_frames', type=int, default=10000000,
                         help='total number of training frames')
-    parser.add_argument('--num_eval_episodes', type=int, default=400,
+    parser.add_argument('--num_eval_episodes', type=int, default=100,
                         help="number of test episodes per scene")
-    parser.add_argument('--num_train_episodes', type=int, default=10000,
+    parser.add_argument('--num_train_episodes', type=int, default=20,
                         help="""number of train episodes per scene
                                 before loading the next scene""")
     parser.add_argument('--no_cuda', action='store_true', default=False,
@@ -72,6 +72,8 @@ def get_args():
     parser.add_argument("--task_config", type=str,
                         default="tasks/objectnav_hm3d.yaml",
                         help="path to config yaml containing task information")
+    # --task_config
+    # tasks / objectnav_gibson.yaml
     parser.add_argument("--split", type=str, default="train",
                         help="dataset split (train | val | val_mini) ")
     parser.add_argument('--camera_height', type=float, default=0.88,
@@ -199,6 +201,7 @@ def get_args():
             num_processes_per_gpu = int(gpu_memory / 2.6)
             num_processes_on_first_gpu = \
                 int((gpu_memory - min_memory_required) / 2.6)
+
 
             if args.eval:
                 max_threads = num_processes_per_gpu * (num_gpus - 1) \

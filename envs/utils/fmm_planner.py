@@ -53,7 +53,7 @@ class FMMPlanner():
         self.fmm_dist = None
         self.around = np.zeros(traversible.shape)
 
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT,(9, 9))
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT,(7, 7))
         self.traversible_around = cv2.dilate((1-self.traversible*1).astype('uint8'), kernel)
         traversible_around_ma = ma.masked_values(self.traversible_around*1, 0)
         traversible_around_ma[self.traversible==0] = 0

@@ -11,7 +11,7 @@ import torch.optim as optim
 import numpy as np
 from torch.autograd import Variable
 import torch.nn.functional as F
-
+import matplotlib.colors as mcolors
 from transformers import (
     BertTokenizer,
     BertForMaskedLM,
@@ -30,7 +30,7 @@ import skimage.morphology
 
 import cv2
 
-
+from matplotlib.colors import TwoSlopeNorm
 from model import Semantic_Mapping, FeedforwardNet
 from envs.utils.fmm_planner import FMMPlanner
 from envs import make_vec_envs
@@ -40,8 +40,8 @@ import matplotlib.pyplot as plt
 
 from constants import category_to_id, hm3d_category, category_to_id_gibson
 import envs.utils.pose as pu
-from llm_utils.obs_vlm import get_gpt4
-from llm_utils.reward_function import reward_function,euclidean_distance
+from llm_utils.obs_vlm import get_gpt4, get_object_value, escape_collision, vlm_confirm_target
+from llm_utils.reward_function import reward_function,euclidean_distance,select_longterm_goal,calculate_trajectory_memory_map,calculate_object_radiation_map
 
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -185,7 +185,8 @@ def main():
     for _ in range(args.num_processes):
         frontier_score_list.append(deque(maxlen=10))
 
-
+    value_map = torch.zeros(num_scenes, 3, full_w, full_h).float().to(device)
+    local_value_map = torch.zeros(num_scenes, 3, local_w, local_h).float().to(device)
     # object_norm_inv_perplexity = torch.tensor(np.load('data/object_norm_inv_perplexity.npy')).to(device)
 
     def get_local_map_boundaries(agent_loc, local_sizes, full_sizes):
@@ -261,6 +262,8 @@ def main():
     def init_map_and_pose_for_env(e):
         full_map[e].fill_(0.)
         full_pose[e].fill_(0.)
+        value_map[e].fill_(0.)
+        local_value_map[e].fill_(0.)
         local_ob_map[e]=np.zeros((local_w,
                             local_h))
         local_ex_map[e]=np.zeros((local_w,
@@ -296,60 +299,85 @@ def main():
         local_map[e] = full_map[e, :, lmb[e, 0]:lmb[e, 1], lmb[e, 2]:lmb[e, 3]]
         local_pose[e] = full_pose[e] - \
             torch.from_numpy(origins[e]).to(device).float()
+        local_value_map[e] = value_map[e, :, lmb[e, 0]:lmb[e, 1], lmb[e, 2]:lmb[e, 3]]
 
     init_map_and_pose()
 
 
+    # def remove_small_points(local_ob_map, image, threshold_point, pose):
+    #     # print("goal_cat_id: ", goal_cat_id)
+    #     # print("sem: ", sem.shape)
+    #     selem = skimage.morphology.disk(1)
+    #     traversible = skimage.morphology.binary_dilation(
+    #         local_ob_map, selem) != True
+    #     # traversible = 1 - traversible
+    #     planner = FMMPlanner(traversible)
+    #     goal_pose_map = np.zeros((local_ob_map.shape))
+    #     pose_x = int(pose[0].cpu()) if int(pose[0].cpu()) < local_w-1 else local_w-1
+    #     pose_y = int(pose[1].cpu()) if int(pose[1].cpu()) < local_w-1 else local_w-1
+    #     goal_pose_map[pose_x, pose_y] = 1
+    #     # goal_map = skimage.morphology.binary_dilation(
+    #     #     goal_pose_map, selem) != True
+    #     # goal_map = 1 - goal_map
+    #     planner.set_multi_goal(goal_pose_map)
+    #
+    #     img_label, num = measure.label(image, connectivity=2, return_num=True)#输出二值图像中所有的连通域
+    #     props = measure.regionprops(img_label)#输出连通域的属性，包括面积等
+    #     # print("img_label.shape: ", img_label.shape) # 480*480
+    #     # print("img_label.dtype: ", img_label.dtype) # 480*480
+    #     Goal_edge = np.zeros((img_label.shape[0], img_label.shape[1]))
+    #     Goal_point = np.zeros(img_label.shape)
+    #     Goal_score = []
+    #
+    #     dict_cost = {}
+    #     for i in range(1, len(props)):
+    #         # print("area: ", props[i].area)
+    #         # dist = pu.get_l2_distance(props[i].centroid[0], pose[0], props[i].centroid[1], pose[1])
+    #         dist = planner.fmm_dist[int(props[i].centroid[0]), int(props[i].centroid[1])] * 5
+    #         dist_s = 8 if dist < 300 else 0
+    #
+    #         cost = props[i].area + dist_s
+    #
+    #         if props[i].area > threshold_point and dist > 50:
+    #             dict_cost[i] = cost
+    #
+    #     if dict_cost:
+    #         dict_cost = sorted(dict_cost.items(), key=lambda x: x[1], reverse=True)
+    #
+    #         # print(dict_cost)
+    #         for i, (key, value) in enumerate(dict_cost):
+    #             # print(i, key)
+    #             if props[i].area > threshold_point:
+    #                 Goal_edge[img_label == key + 1] = 1
+    #                 Goal_point[int(props[key].centroid[0]), int(props[key].centroid[1])] = i+1 #
+    #                 Goal_score.append(value)
+    #             # if i == 3:
+    #             #     break
+    #
+    #     return Goal_edge, Goal_point, Goal_score
+
     def remove_small_points(local_ob_map, image, threshold_point, pose):
-        # print("goal_cat_id: ", goal_cat_id)
-        # print("sem: ", sem.shape)
         selem = skimage.morphology.disk(1)
         traversible = skimage.morphology.binary_dilation(
             local_ob_map, selem) != True
-        # traversible = 1 - traversible
         planner = FMMPlanner(traversible)
         goal_pose_map = np.zeros((local_ob_map.shape))
-        pose_x = int(pose[0].cpu()) if int(pose[0].cpu()) < local_w-1 else local_w-1
-        pose_y = int(pose[1].cpu()) if int(pose[1].cpu()) < local_w-1 else local_w-1
+        pose_x = int(pose[0].cpu()) if int(pose[0].cpu()) < local_w - 1 else local_w - 1
+        pose_y = int(pose[1].cpu()) if int(pose[1].cpu()) < local_w - 1 else local_w - 1
         goal_pose_map[pose_x, pose_y] = 1
-        # goal_map = skimage.morphology.binary_dilation(
-        #     goal_pose_map, selem) != True
-        # goal_map = 1 - goal_map
         planner.set_multi_goal(goal_pose_map)
 
-        img_label, num = measure.label(image, connectivity=2, return_num=True)#输出二值图像中所有的连通域
-        props = measure.regionprops(img_label)#输出连通域的属性，包括面积等
-        # print("img_label.shape: ", img_label.shape) # 480*480
-        # print("img_label.dtype: ", img_label.dtype) # 480*480
+        img_label, num = measure.label(image, connectivity=2, return_num=True)
+        props = measure.regionprops(img_label)
         Goal_edge = np.zeros((img_label.shape[0], img_label.shape[1]))
         Goal_point = np.zeros(img_label.shape)
-        Goal_score = []
 
-        dict_cost = {}
         for i in range(1, len(props)):
-            # print("area: ", props[i].area)
-            # dist = pu.get_l2_distance(props[i].centroid[0], pose[0], props[i].centroid[1], pose[1])
-            dist = planner.fmm_dist[int(props[i].centroid[0]), int(props[i].centroid[1])] * 5
-            dist_s = 8 if dist < 300 else 0
+            if props[i].area > threshold_point:
+                Goal_edge[img_label == i + 1] = 1
+                Goal_point[int(props[i].centroid[0]), int(props[i].centroid[1])] = i + 1
 
-            cost = props[i].area + dist_s
-
-            if props[i].area > threshold_point and dist > 50 and dist < 500:
-                dict_cost[i] = cost
-
-        if dict_cost:
-            dict_cost = sorted(dict_cost.items(), key=lambda x: x[1], reverse=True)
-
-            # print(dict_cost)
-            for i, (key, value) in enumerate(dict_cost):
-                # print(i, key)
-                Goal_edge[img_label == key + 1] = 1
-                Goal_point[int(props[key].centroid[0]), int(props[key].centroid[1])] = i+1 #
-                Goal_score.append(value)
-                # if i == 3:
-                #     break
-
-        return Goal_edge, Goal_point, Goal_score
+        return Goal_edge, Goal_point
 
     def bresenham(x0, y0, x1, y1):
         """Bresenham's Line Algorithm to generate points on a line between two points."""
@@ -390,28 +418,6 @@ def main():
     #
     #     return new_target_seen
 
-    def is_path_clear_to_any_target(current_pose, target_edge_map, local_ob_map, seen_edges):
-        target_indices = np.argwhere(target_edge_map > 0)
-
-        current_x, current_y = current_pose
-        new_target_seen = False
-
-        for target_idx in target_indices:
-            target_x, target_y = target_idx
-            edge_id = target_edge_map[target_x, target_y]
-            if edge_id not in seen_edges:
-                line_points = bresenham(current_x, current_y, target_x, target_y)
-                # path_clear = all(local_ob_map[pt[0], pt[1]] == 0 for pt in line_points)
-                path_clear = all(0 <= pt[0] < local_h and 0 <= pt[1] < local_w and local_ob_map[pt[0], pt[1]] == 0 for pt in line_points)
-
-                if path_clear:
-                    seen_edges.add(edge_id)
-                    print("current and target:",current_pose,target_idx)
-                    new_target_seen = True
-                    break  # 可以去掉这个 break ，如果你想检查所有目标边缘点
-
-        return new_target_seen
-
     def is_path_clear_to_any_target_point(current_pose, target_point_map, local_ob_map, seen_points):
         target_indices = np.argwhere(target_point_map > 0)
 
@@ -420,7 +426,7 @@ def main():
 
         for target_idx in target_indices:
             target_x, target_y = target_idx
-            if (target_x, target_y) not in seen_points:
+            if (target_x, target_y) not in seen_points and euclidean_distance(current_x, current_y,target_x, target_y)<30:
                 line_points = bresenham(current_x, current_y, target_x, target_y)
                 path_clear = all(
                     0 <= pt[0] < local_h and 0 <= pt[1] < local_w and local_ob_map[pt[0], pt[1]] == 0 for pt in
@@ -429,9 +435,10 @@ def main():
                 if path_clear:
                     seen_points.add((target_x, target_y))
                     new_target_seen = True
-                    break  # 如果只想找到一个新的目标点，可以在这里跳出循环
+
 
         return new_target_seen
+
     def configure_lm(lm):
         """
         Configure the language model, tokenizer, and embedding generator function.
@@ -632,62 +639,14 @@ def main():
         p_input['action'] = 3
         print("turn around!!!")
         if args.visualize or args.print_images:
+            p_input['local_value_map'] = local_value_map[e]
             p_input['map_edge'] = target_edge_map[e]
             local_map[e, -1, :, :] = 1e-5
             p_input['sem_map_pred'] = local_map[e, 4:, :, :
                                                 ].argmax(0).cpu().numpy()
 
     obs, _, done, infos = envs.plan_act_and_preprocess(planner_inputs)
-    # print(obs)
-    # image = obs[e]['image']
-    # plt.imshow(image)
-    # plt.title(f"Scene {e} Image")
-    # plt.show()
 
-    # actions = torch.zeros(num_scenes, 2).to(device)
-    # actions[:, 1] = 4
-    #
-    # rotation_increment = np.pi / 5
-    #
-    # current_angles = np.zeros(num_scenes)
-    #
-    # for step in range(10):
-    #     print(actions)
-    #     # print("actions: ", actions.shape)
-    #     cpu_actions = nn.Sigmoid()(actions).cpu().numpy()
-    #     print(cpu_actions)
-    #
-    #     # Update the current angles
-    #     current_angles += rotation_increment
-    #
-    #     # Calculate new global goals based on the current angles
-    #     global_goals = [
-    #         [int(local_w / 2 + (local_w / 2) * np.cos(angle)), int(local_h / 2 + (local_h / 2) * np.sin(angle))]
-    #         for angle in current_angles]
-    #     global_goals = [[min(x, int(local_w - 1)), min(y, int(local_h - 1))]
-    #                     for x, y in global_goals]
-    #
-    #     goal_maps = [np.zeros((local_w, local_h)) for _ in range(num_scenes)]
-    #
-    #     for e in range(num_scenes):
-    #         goal_maps[e][global_goals[e][0], global_goals[e][1]] = 1
-    #
-    #     planner_inputs = [{} for e in range(num_scenes)]
-    #     for e, p_input in enumerate(planner_inputs):
-    #         p_input['map_pred'] = local_map[e, 0, :, :].cpu().numpy()
-    #         p_input['exp_pred'] = local_map[e, 1, :, :].cpu().numpy()
-    #         p_input['pose_pred'] = planner_pose_inputs[e]
-    #         p_input['goal'] = goal_maps[e]  # global_goals[e]
-    #         p_input['map_target'] = target_point_map[e]  # global_goals[e]
-    #         p_input['new_goal'] = 1
-    #         p_input['found_goal'] = 0
-    #         p_input['wait'] = wait_env[e] or finished[e]
-    #         if args.visualize or args.print_images:
-    #             p_input['map_edge'] = target_edge_map[e]
-    #             local_map[e, -1, :, :] = 1e-5
-    #             p_input['sem_map_pred'] = local_map[e, 4:, :, :].argmax(0).cpu().numpy()
-    #
-    #     obs, _, done, infos = envs.plan_act_and_preprocess(planner_inputs)
 
     start = time.time()
     episode_step=[1 for _ in range(num_scenes)]
@@ -698,20 +657,31 @@ def main():
     g_reward = 0
     gpt4_result_x = [None for _ in range(num_scenes)]
     gpt4_result_y = [None for _ in range(num_scenes)]
-    global_gpt4_result_x = [None for _ in range(num_scenes)]
-    global_gpt4_result_y = [None for _ in range(num_scenes)]
+    long_term_goal_x = [None for _ in range(num_scenes)]
+    long_term_goal_y = [None for _ in range(num_scenes)]
     seen_edges_list = [set() for _ in range(num_scenes)]
     seen_edges = seen_edges_list[e]
     arrive_subgoal=[0 for _ in range(num_scenes)]
     current_pose=[(0,0) for _ in range(num_scenes)]
     current_angel=[0 for _ in range(num_scenes)]
-
+    global_gpt4_result_x = [None for _ in range(num_scenes)]
+    global_gpt4_result_y = [None for _ in range(num_scenes)]
     seen_points_list = [set() for _ in range(num_scenes)]
     seen_points = seen_points_list[e]
 
     torch.set_grad_enabled(False)
     spl_per_category = defaultdict(list)
     success_per_category = defaultdict(list)
+
+    obect_value_list= {}
+    stuck_counters = [0 for _ in range(num_scenes)]
+    previous_goal = [(0, 0) for _ in range(num_scenes)]
+
+    escape_actions = [[] for _ in range(num_scenes)]
+    target_confirmed = [False] * num_scenes
+    found_goal=[0 for _ in range(num_scenes)]
+    target_check_delay = [0 for _ in range(num_scenes)]
+    collision_num = 0
 
     for step in range(args.num_training_frames // args.num_processes + 1):
         if finished.sum() == args.num_processes:
@@ -737,6 +707,9 @@ def main():
                 turn_around_step[e]=0
                 turnover_logs[e]=[]
                 episode[e] += 1
+                stuck_counters[e] = 0
+                previous_goal[e] = (0, 0)
+                escape_actions[e] = []
                 if args.eval:
                     episode_success[e].append(success)
                     episode_spl[e].append(spl)
@@ -746,6 +719,12 @@ def main():
 
                 wait_env[e] = 1.
                 init_map_and_pose_for_env(e)
+                target_confirmed[e] = False
+                found_goal[e] = 0
+                target_check_delay[e]=0
+                gpt4_result_x[e]=None
+                gpt4_result_y[e]=None
+                # print("thread:",e,"episode:",episode[e],"success_info:",success)
         # ------------------------------------------------------------------
 
         # ------------------------------------------------------------------
@@ -763,19 +742,36 @@ def main():
         increase_local_map, local_map, local_map_stair, local_pose = \
             sem_map_module(obs, poses, local_map, local_pose, eve_angle)
 
+
+        #
+        # # Find contours
+        # contours, _ = cv2.findContours(smoothed_map, cv2.RETR_TREE, cv2.CHAIN_APPROX_NONE)
+        # if len(contours) > 0:
+        #     contour = max(contours, key=cv2.contourArea)
+        #     cv2.drawContours(smoothed_map, [contour], -1, 1, -1)
+        #
+        #     plt.imshow(smoothed_map, cmap='gray')
+        #     plt.gca().invert_yaxis()
+        #     plt.show()
+
+
+
         locs = local_pose.cpu().numpy()
         planner_pose_inputs[:, :3] = locs + origins
+
         local_map[:, 2, :, :].fill_(0.)  # Resetting current location channel
         for e in range(num_scenes):
             locs = local_pose.cpu().numpy()
             current_angel[e] = locs[e, 2]
-            print("locs:", locs)
             r, c = locs[e, 1], locs[e, 0]
             loc_r, loc_c = [int(r * 100.0 / args.map_resolution),
                             int(c * 100.0 / args.map_resolution)]
-            local_map[e, 2:4, loc_r - 2:loc_r + 3, loc_c - 2:loc_c + 3] = 1.
+            # local_map[e, 2:4, loc_r - 2:loc_r + 3, loc_c - 2:loc_c + 3] = 1.
+            local_map[e, 2, loc_r - 2:loc_r + 3, loc_c - 2:loc_c + 3] = 1.
+            local_map[e, 3, loc_r - 2:loc_r + 3, loc_c - 2:loc_c + 3] += 1.
             current_pose[e] = (loc_r, loc_c)
-            print(loc_r,loc_c)
+            # print(loc_r, loc_c)
+
             # work for stairs in val
             # ------------------------------------------------------------------
             if args.eval:
@@ -790,8 +786,8 @@ def main():
                     if torch.any(local_map[e, 18, :, :] > 0.5):
                         local_map[e, 0, :, :] = local_map_stair[e, 0, :, :]
                     local_map[e, 0, :, :] = local_map_stair[e, 0, :, :]
+                    stair_flag[e] = 0
             # ------------------------------------------------------------------
-
 
         # ------------------------------------------------------------------
 
@@ -799,8 +795,31 @@ def main():
         # Global Policy
         for e in range(num_scenes):
             # if (l_step == args.num_local_steps - 1 and turn_around_step[e]>11) or (arrive_subgoal[e]==1 and turn_around_step[e]>11):
-            if turn_around_step[e] == args.num_local_steps - 1 or len(turnover_logs[e])>11:
+            # if (l_step == args.num_local_steps - 1 and turn_around_step[e]>30)  or len(turnover_logs[e])>5:
             # if len(turnover_logs[e]) > 11:
+            if (episode_step[e]==0) or len(turnover_logs[e]) > 5:
+                try:
+                    if len(turnover_logs[e]) > 5:
+                        # print(turnover_logs[e])
+                        cname = infos[e]['goal_name']
+                        result = get_gpt4(cname, turnover_logs[e], episode[e], e, args.exp_name)
+                        if result:
+                            for angle_str, value in result.items():
+                                angle = float(angle_str)
+                                log_entry = next((log for log in turnover_logs[e] if log['angle'] == angle), None)
+                                if log_entry is not None:
+                                    increase_local_map = log_entry['increase_local_map']
+                                    current_values = local_value_map[e][0][increase_local_map > 0]
+                                    if current_values.numel() > 0:
+                                        updated_values = (current_values + value) / 2.0
+                                    else:
+                                        updated_values = value
+                                    local_value_map[e][0][increase_local_map > 0] = updated_values
+                                else:
+                                    print(f"Warning: No matching log entry found for angle {angle_str} in turnover_logs")
+                except Exception as error:
+                    print(f"Exist error: {error}")
+
                 arrive_subgoal[e]=0
                 # For every global step, update the full and local maps
                 step_masks[e]+=1
@@ -808,11 +827,12 @@ def main():
                 if wait_env[e] == 1:  # New episode
                     wait_env[e] = 0.
 
-
                 full_map[e, :, lmb[e, 0]:lmb[e, 1], lmb[e, 2]:lmb[e, 3]] = \
                     local_map[e]
                 full_pose[e] = local_pose[e] + \
                     torch.from_numpy(origins[e]).to(device).float()
+
+                value_map[e, :, lmb[e, 0]:lmb[e, 1], lmb[e, 2]:lmb[e, 3]] = local_value_map[e]
 
                 locs = full_pose[e].cpu().numpy()
                 r, c = locs[1], locs[0]
@@ -822,7 +842,6 @@ def main():
                 lmb[e] = get_local_map_boundaries((loc_r, loc_c),
                                                 (local_w, local_h),
                                                 (full_w, full_h))
-
                 planner_pose_inputs[e, 3:] = lmb[e]
                 origins[e] = [lmb[e][2] * args.map_resolution / 100.0,
                             lmb[e][0] * args.map_resolution / 100.0, 0.]
@@ -833,15 +852,12 @@ def main():
                 local_pose[e] = full_pose[e] - \
                     torch.from_numpy(origins[e]).to(device).float()
 
-                print("full pose:",full_pose)
-                print("local pose:", local_pose)
+                local_value_map[e] = value_map[e, :,
+                                     lmb[e, 0]:lmb[e, 1],
+                                     lmb[e, 2]:lmb[e, 3]]
 
-                if infos[e]['clear_flag']:
-                    clear_flag[e] = 1
-
-                if clear_flag[e]:
-                    local_map[e].fill_(0.)
-                    clear_flag[e] = 0
+                # print("full pose:",full_pose)
+                # print("local pose:", local_pose)
 
                 # ------------------------------------------------------------------
 
@@ -849,20 +865,27 @@ def main():
                 # ------------------------------------------------------------------
                 # Edge Update
 
-                    ############################ choose global goal map #############################
+                    ############################ choose global goal map ###########################
                     # choose global goal map
                 _local_ob_map = local_map[e][0].cpu().numpy()
+
+
+
                 local_ob_map[e] = cv2.dilate(_local_ob_map, kernel)
 
                 show_ex = cv2.inRange(local_map[e][1].cpu().numpy(),0.1,1)
 
+
+
                 kernel = np.ones((5, 5), dtype=np.uint8)
                 free_map = cv2.morphologyEx(show_ex, cv2.MORPH_CLOSE, kernel)
+
 
                 contours,_=cv2.findContours(free_map, cv2.RETR_TREE,cv2.CHAIN_APPROX_NONE)
                 if len(contours)>0:
                     contour = max(contours, key = cv2.contourArea)
                     cv2.drawContours(local_ex_map[e],contour,-1,1,1)
+
 
                 # clear the boundary
                 local_ex_map[e, 0:2, 0:local_w]=0.0
@@ -873,100 +896,136 @@ def main():
                 target_edge = np.zeros((local_w, local_h))
                 target_edge = local_ex_map[e]-local_ob_map[e]
 
+                # plt.imshow(local_ex_map[e])
+                # plt.title("local_ex_map[e]")
+                # plt.gca().invert_yaxis()
+                # plt.show()
+                # plt.imshow(local_ob_map[e])
+                # plt.title("local_ob_map[e]")
+                # plt.gca().invert_yaxis()
+                # plt.show
+
                 target_edge[target_edge>0.8]=1.0
                 target_edge[target_edge!=1.0]=0.0
 
-                local_pose_map = [local_pose[e][1]*100/args.map_resolution, local_pose[e][0]*100/args.map_resolution]
-                target_edge_map[e], target_point_map[e], Goal_score = remove_small_points(_local_ob_map, target_edge, 2, local_pose_map)
-                # print("target_point_map[e]:", np.where(target_point_map[e] != 0))
+                # plt.imshow(local_ex_map[e])
+                # plt.title("local_ex_map[e]")
+                # plt.gca().invert_yaxis()
+                # plt.show()
 
+                local_pose_map = [local_pose[e][1]*100/args.map_resolution, local_pose[e][0]*100/args.map_resolution]
+                target_edge_map[e], target_point_map[e] = remove_small_points(_local_ob_map, target_edge, 3, local_pose_map)
+                # print("target_point_map[e]:", np.where(target_point_map[e] != 0))
                 # seen_edges = np.zeros_like(target_edge_map[e], dtype=bool)
                 seen_edges_list = [set() for _ in range(num_scenes)]
                 seen_edges = seen_edges_list[e]
                 seen_points_list = [set() for _ in range(num_scenes)]
                 seen_points = seen_points_list[e]
-                # print("target_point_map[e]:", np.where(local_map > 0))
-                #
-                # plt.imshow(_local_ob_map, cmap='gray')
-                # plt.title("_local_ob_map")
-                # plt.gca().invert_yaxis()
-                # plt.show()
-                # # print("target_point_map[e]:", np.where(local_map > 0))
-                # plt.imshow(local_ob_map[e], cmap='gray')
-                # plt.title("local_ob_map")
-                # plt.gca().invert_yaxis()
-                # plt.show()
-                # # 可视化 target_point_map[e]
-                # plt.imshow(local_ex_map[e], cmap='gray')
-                # plt.title("local_ex_map[e]")
-                # plt.gca().invert_yaxis()
-                # plt.show()
                 try:
-                    if len(turnover_logs[e]) > 0:
-                        cname = infos[e]['goal_name']
-                        result = get_gpt4(cname, turnover_logs[e], episode[e], e)
-                        if result:
-                            coordinates = result['coordinates']
-                            angle=int(float(result['angle']))
-                            gpt4_result_x[e], gpt4_result_y[e] = int(coordinates[0]), int(coordinates[1])
-                            print("Updated gpt4_result_x[e], gpt4_result_y[e]:", gpt4_result_x[e], gpt4_result_y[e])
-                            gpt4_result_x[e], gpt4_result_y[e] = reward_function(current_pose[e], angle, local_ex_map[e],local_ob_map[e],target_point_map[e], gpt4_result_x[e], gpt4_result_y[e])
-                            print("Adjusted gpt4_result_x[e], gpt4_result_y[e]:", gpt4_result_x[e], gpt4_result_y[e])
-                            global_gpt4_result_x[e] = gpt4_result_x[e] + origins[e][0] * 100 / args.map_resolution
-                            global_gpt4_result_y[e] = gpt4_result_y[e] + origins[e][1] * 100 / args.map_resolution
+                    # print(f"local_ex_map[{e}] shape: {local_ex_map[e].shape}")
 
-                    print(f"turnover_logs",turnover_logs[e])
-                    turnover_logs[e] = []
-                    gpt4_result_x[e] = int(global_gpt4_result_x[e] - origins[e][0] * 100 / args.map_resolution)
-                    gpt4_result_y[e] = int(global_gpt4_result_y[e] - origins[e][1] * 100 / args.map_resolution)
+                    if len(turnover_logs[e]) > 5:
+                        if np.count_nonzero(target_point_map[e]) == 0:
+                            target_point_map[e] = (target_edge > 0).astype(np.uint8)
+
+                        local_value_map[e][1] = torch.tensor(calculate_trajectory_memory_map(local_map[e][3].cpu().numpy(),
+                                                            local_value_map[e][1].cpu().numpy(), target_point_map[e])).to(local_value_map[e].device)
+                        # colors = [
+                        #     (1, 1, 1),  # 白色
+                        #     (0.8, 0.9, 1),  # 非常浅的蓝色
+                        #     (0.6, 0.8, 1),  # 浅蓝色
+                        #     (0.4, 0.6, 1),  # 中蓝色
+                        #     (0, 0, 1)  # 深蓝色
+                        # ]
+                        #
+                        # n_bins = 256  # 使用256个颜色等级来实现平滑的渐变
+                        #
+                        # # 创建自定义的colormap
+                        # cmap_name = 'white_to_blue'
+                        # cm = mcolors.LinearSegmentedColormap.from_list(cmap_name, colors, N=n_bins)
+                        #
+                        # # 设置颜色归一化范围
+                        # norm = mcolors.Normalize(vmin=0, vmax=1)
+                        #
+                        # # 绘制图像，假设 local_value_map_np 是一个包含 0 到 1 范围内数值的 numpy 数组
+                        # local_value_map_np = local_value_map[e][1].cpu().numpy()
+                        #
+                        # plt.imshow(local_value_map_np, cmap=cm, norm=norm)
+                        # plt.title("local_value_map[e][1]")
+                        # plt.gca().invert_yaxis()
+                        # plt.colorbar()
+                        # plt.show()
+                        #
+                        if episode_step[e]<20:
+                            obect_value_list=get_object_value(infos[e]['goal_name'], hm3d_category)
+                        local_value_map[e][2] = torch.tensor(calculate_object_radiation_map(local_map[e].cpu().numpy(),
+                                                           local_value_map[e][2].cpu().numpy(), target_point_map[e],
+                                                           obect_value_list, hm3d_category)).to(local_value_map[e].device)
+
+
+
+                        # colors = [
+                        #     (0, 0, 1),  # 深蓝色
+                        #     (0.5, 0.8, 1),  # 浅蓝色
+                        #     (1, 1, 1),  # 白色
+                        #     (1, 1, 0.5),  # 浅黄色
+                        #     (1, 0, 0)  # 红色
+                        # ]
+                        #
+                        # # 将节点范围标准化到 [0, 1]
+                        # nodes = [0.0, 0.25, 0.5, 0.75, 1.0]
+                        #
+                        # # 创建自定义的颜色映射
+                        # cmap_name = 'blue_white_yellow_red'
+                        # cm = mcolors.LinearSegmentedColormap.from_list(cmap_name, list(zip(nodes, colors)), N=256)
+                        #
+                        # # 获取数据并计算其最小值和最大值
+                        # data = local_value_map[e][2].cpu().numpy()
+                        # vmin = data.min()
+                        # vmax = data.max()
+                        #
+                        # # 创建规范化对象，使 0 对应白色
+                        # norm = TwoSlopeNorm(vmin=vmin, vcenter=0, vmax=vmax)
+                        #
+                        # # 绘制图像
+                        # plt.imshow(data, cmap=cm, norm=norm)
+                        # plt.title("local_value_map[e][2]")
+                        # plt.gca().invert_yaxis()
+                        # plt.colorbar()
+                        # plt.show()
+
+                        # colors = [(1, 1, 1, 0), (1, 1, 0, 0.5), (1, 0, 0, 0.7)]
+                        # n_bins = 100  # 使用100个颜色等级
+                        # cmap_name = 'blue_white_red'
+                        # cm = mcolors.LinearSegmentedColormap.from_list(cmap_name, colors, N=n_bins)
+                        # plt.imshow(local_value_map[e][0].cpu().numpy(), cmap=cm)
+                        # plt.title("local_ex_map[e][0]")
+                        # plt.gca().invert_yaxis()
+                        # plt.colorbar()
+                        # plt.show()
+
+                        turnover_logs[e] = []
+                        gpt4_result_x[e], gpt4_result_y[e] = select_longterm_goal(local_value_map[e].cpu().numpy(), target_point_map[e])
+                        global_gpt4_result_x[e] = gpt4_result_x[e] + origins[e][0] * 100 / args.map_resolution
+                        global_gpt4_result_y[e] = gpt4_result_y[e] + origins[e][1] * 100 / args.map_resolution
+
                 except Exception as error:
                     print(f"Exist error: {error}")
+
+                if infos[e]['clear_flag']:
+                    clear_flag[e] = 1
+
+                if clear_flag[e]:
+                    local_map[e].fill_(0.)
+                    local_value_map[e][0].fill_(0.)
+                    local_value_map[e][2].fill_(0.)
+                    clear_flag[e] = 0
+
 
                 local_ob_map[e]=np.zeros((local_w,
                         local_h))
                 local_ex_map[e]=np.zeros((local_w,
                         local_h))
-
-                # ------------------------------------------------------------------
-
-                ##### LLM frontier score
-                # ------------------------------------------------------------------
-                # cn = infos[e]['goal_cat_id'] + 4
-                # frontier_score_list[e] = []
-                # tpm = len(list(set(target_point_map[e].ravel()))) -1
-                #
-                # for lay in range(tpm):
-                #     f_pos = np.argwhere(target_point_map[e] == lay+1)
-                #     fmb = get_frontier_boundaries((f_pos[0][0], f_pos[0][1]),
-                #                                     (local_w/6, local_h/6),
-                #                                     (local_w, local_h))
-                #     objs_list = []
-                #     for se_cn in range(args.num_sem_categories-1):
-                #         if local_map[e][se_cn+4, fmb[0]:fmb[1], fmb[2]:fmb[3]].sum() != 0.:
-                #             objs_list.append(hm3d_category[se_cn])
-                #
-                #     if len(objs_list)>0 and found_goal[e] == 0:
-                #         ref_dist = F.softmax(construct_dist(objs_list,cname),
-                #                             dim=0).to(device)
-                #         new_dist = ref_dist
-                #         print(new_dist)
-                #
-                #         # for obj in objs_list:
-                #         #     if obj in category_to_id:
-                #         #         new_dist[category_to_id.index(obj)] = 0.0001
-                #
-                #         # ref = torch.argmax(new_dist)
-                #         # frontier_score_list[e].append(new_dist)
-                #         frontier_score_list[e].append(new_dist[category_to_id.index(cname)])
-                #     else:
-                #         frontier_score_list[e].append(Goal_score[lay]/max(Goal_score) * 0.1 + 0.1)
-                # print(frontier_score_list[e])
-
-
-                # ------------------------------------------------------------------
-
-                # ------------------------------------------------------------------
-
 
         ##### select randomly point
         # ------------------------------------------------------------------
@@ -981,49 +1040,38 @@ def main():
 
                 g_masks = torch.ones(num_scenes).float().to(device)
 
+
         # --------------------------------------------------------------------
 
 
         # ------------------------------------------------------------------
         # Update long-term goal if target object is found
-        found_goal = [0 for _ in range(num_scenes)]
 
         local_goal_maps = [np.zeros((local_w, local_h)) for _ in range(num_scenes)]
 
 
 
         for e in range(num_scenes):
-
-            # ------------------------------------------------------------------
-            ##### select frontier point
-            # ------------------------------------------------------------------
-            # global_item = 0
-            # if len(frontier_score_list[e]) > 0:
-            #     if max(frontier_score_list[e]) > 0.3:
-            #         global_item = frontier_score_list[e].index(max(frontier_score_list[e]))
-            #
-            #     elif max(frontier_score_list[e]) > 0.1:
-            #         for f_score in frontier_score_list[e]:
-            #             if f_score > 0.1:
-            #                 break
-            #             else:
-            #                 global_item += 1
-            #     else:
-            #         global_item = 0
-            #     #------------------------------------------------------------------
-            #
-            #     ###### Get llm frontier reward
-            #     # ------------------------------------------------------------------
-            #     if max(frontier_score_list[e]) > 0.1:
-            #         if args.task_config == "tasks/objectnav_gibson.yaml":
-            #             g_reward = infos[e]['g_reward']
-            #             g_process_rewards += g_reward
-            #         g_sum_rewards += 1
-            #         # print("get llm result!")
+            current_goal = (global_gpt4_result_x[e], global_gpt4_result_y[e])
+            if current_goal == previous_goal[e]:
+                stuck_counters[e] += 1
+                print("stuck", stuck_counters[e])
+            else:
+                stuck_counters[e] = 0
+            previous_goal[e] = tuple(current_goal)
+            if stuck_counters[e] > 40 and turn_around_step[e]>12:
+                escape_actions[e] = escape_collision(episode_step[e]-1, episode[e], e, args.exp_name)
+                escape_actions[e] = escape_actions[e] or []
+                stuck_counters[e] = 0
+                local_goal_maps[e][global_goals[e][0], global_goals[e][1]] = 1
+                collision_num+=1
+                print("collision num:",collision_num)
 
             if gpt4_result_x[e] is not None and gpt4_result_y[e] is not None:
+                gpt4_result_x[e] = int(global_gpt4_result_x[e] - origins[e][0] * 100 / args.map_resolution)
+                gpt4_result_y[e] = int(global_gpt4_result_y[e] - origins[e][1] * 100 / args.map_resolution)
                 local_goal_maps[e][min(gpt4_result_y[e],local_w-1), min(gpt4_result_x[e],local_h-1)] = 1
-                print("gpt4_result_x[e], gpt4_result_y[e]:",gpt4_result_x[e], gpt4_result_y[e])
+                # print("gpt4_result_x[e], gpt4_result_y[e]:",gpt4_result_x[e], gpt4_result_y[e])
 
             # elif np.any(target_point_map[e] == global_item+1):
             #     local_goal_maps[e][target_point_map[e] == global_item+1] = 1
@@ -1031,12 +1079,20 @@ def main():
             #     # print("Find the edge")
             #     g_sum_global += 1
             else:
+                print("No Target Point!!")
                 local_goal_maps[e][global_goals[e][0], global_goals[e][1]] = 1
 
-                # print("Don't Find the edge")
+                # print("Don't Find the edge"
 
-
+            # print(obs)
             cn = infos[e]['goal_cat_id'] + 4
+            if not target_confirmed[e] and found_goal[e] == 1 :
+                if not vlm_confirm_target(infos[e]['goal_name'], episode_step[e] - 1, episode[e], e, args.exp_name):
+                    local_map[e, cn, :, :].fill_(0.)
+                    found_goal[e] = 0
+                    escape_actions[e]=[3,1]
+                else:
+                    target_confirmed[e] = True
             if local_map[e, cn, :, :].sum() != 0.:
                 print("Find the target")
                 cat_semantic_map = local_map[e, cn, :, :].cpu().numpy()
@@ -1047,33 +1103,36 @@ def main():
                 local_goal_maps[e] = find_big_connect(cat_semantic_scores)
                 found_goal[e] = 1
 
-            if step > args.num_local_steps - 1:
-                current_pose[e] = (loc_r, loc_c)
-                print("current pose:",current_pose)
-                # turn_around[e] = is_path_clear_to_any_target(current_pose[e], target_edge_map[e],
-                #                                           local_map[e][0].cpu().numpy(), seen_edges)
-                turn_around[e]=is_path_clear_to_any_target_point(current_pose[e], target_point_map[e],
-                                             local_map[e][0].cpu().numpy(), seen_points)
-                if (len(turnover_logs[e]) == 0 and turn_around_step[e]>20):
-                    if turn_around_step[e]>30:
-                        turn_around_step[e] = 0
-                elif euclidean_distance(loc_r, loc_c, gpt4_result_x[e], gpt4_result_y[e]) < 10:
-                    arrive_subgoal[e] = 1
-                    turn_around_step[e] = 0
+            if episode_step[e] > args.num_local_steps - 1:
+                try:
+                    current_pose[e] = (loc_r, loc_c)
+                    # print("current pose:",current_pose)
+                    # turn_around[e] = is_path_clear_to_any_target(current_pose[e], target_edge_map[e],
+                    #                                           local_map[e][0].cpu().numpy(), seen_edges)
+                    turn_around[e]=is_path_clear_to_any_target_point(current_pose[e], target_point_map[e],
+                                                 local_map[e][0].cpu().numpy(), seen_points)
+                    if turn_around_step[e]>12  and len(escape_actions[e]) == 0 :
+                        if turn_around_step[e]>39:
+                            turn_around_step[e] = 0
+                        elif gpt4_result_x[e] is None and gpt4_result_y[e] is None and turn_around_step[e]>25:
+                            turn_around_step[e] = 0
+                        elif turn_around[e] and turn_around_step[e]>30:
+                            turn_around_step[e] = 0
+                            print("find new frontier!!")
+                        elif euclidean_distance(loc_c, loc_r,gpt4_result_x[e],gpt4_result_y[e])<20 and turn_around_step[e]>20:
+                            turn_around_step[e] = 0
+                            print("arrive long-term goal!!")
+                except Exception as error:
+                    print(f"Exist error: {error}")
 
-                print("is there any other point can be watched:",turn_around[e])
-        # plt.imshow(target_point_map[e], cmap='gray')
-        # plt.title("target_point_map[e]")
-        # plt.show()
-        #
-        # # 可视化 target_point_map[e]
-        # plt.imshow(local_goal_maps[e], cmap='gray')
-        # plt.title("local_goal_maps[e]")
-        # plt.show()
 
-        # ------------------------------------------------------------------
 
-        # ------------------------------------------------------------------
+                # print("is there any other point can be watched:",turn_around[e])
+
+
+        # ------------------------------------------------------------
+
+        # ---------------------------------------------------------------
         # Take action and get next observation
         print("episode_step:", episode_step[e])
         print("turn_around_step",turn_around_step[e])
@@ -1086,32 +1145,62 @@ def main():
             p_input['pose_pred'] = planner_pose_inputs[e]
             p_input['goal'] = local_goal_maps[e]  # global_goals[e]
             p_input['map_target'] = target_point_map[e]  # global_goals[e]
-            p_input['new_goal'] = l_step == args.num_local_steps - 1
+            p_input['new_goal'] = l_step == args.num_local_steps - 1 or len(turnover_logs[e])>11
             p_input['found_goal'] = found_goal[e]
             p_input['wait'] = wait_env[e] or finished[e]
             # if episode_step >11 and turn_around_step<12:
-            if turn_around_step[e] < 12 and found_goal[e]==0 and episode_step[e]>0:
+            if turn_around_step[e] < 12 and found_goal[e]==0 and episode_step[e]>0 :
+                if len(increase_local_map[e]) > 1:
+                    increase_local_map_np = increase_local_map[e][1]
+
+                else:
+                    print(increase_local_map)
+                    print(f"Warning: increase_local_map[e] has less than 2 elements for scene {e}.")
+                    continue
+                if isinstance(increase_local_map_np, torch.Tensor):
+                    increase_local_map_np = increase_local_map_np.cpu().numpy()
+                increase_local_map_np = np.asarray(increase_local_map_np)
+                # print(f"Type of increase_local_map_np for scene {e}: {type(increase_local_map_np)}")
+                binary_map = cv2.inRange(increase_local_map_np, 0.1, 1)
+                kernel = np.ones((5, 5), dtype=np.uint8)
+                directional_value_map = cv2.morphologyEx(binary_map, cv2.MORPH_CLOSE, kernel)
+                # plt.imshow(directional_value_map, cmap='gray')
+                # plt.gca().invert_yaxis()
+                # plt.show()
                 p_input['action'] = 3
-                turnover_logs[e].append({
-                    'position': current_pose[e],
-                    'angle': current_angel[e],
-                    'step': episode_step[e]
-                })
+                if turn_around_step[e]%2==0:
+                    turnover_logs[e].append({
+                        'angle': current_angel[e],
+                        'step': episode_step[e],
+                        'increase_local_map': directional_value_map
+                    })
                 print("turn around!!!")
+
+            elif len(escape_actions[e]) > 0:
+                current_action = escape_actions[e].pop(0)
+                p_input['action'] = int(current_action)
+                print("escape collision action: ",current_action)
+
             if args.visualize or args.print_images:
+                p_input['local_value_map'] = local_value_map[e]
                 p_input['map_edge'] = target_edge_map[e]
                 local_map[e, -1, :, :] = 1e-5
                 p_input['sem_map_pred'] = local_map[e, 4:, :,
                                                 :].argmax(0).cpu().numpy()
 
         obs, fail_case, done, infos = envs.plan_act_and_preprocess(planner_inputs)
-        print(infos)
+        # print(infos)
+        # print(obs)
+        # image = obs[e]['image']
+        # plt.imshow(image)
+        # plt.title(f"Scene {e} Image")
+        # plt.show()
 
         for e in range(num_scenes):
             turn_around_step[e] += 1
             episode_step[e] = int(infos[e]['time'])
             if episode_step[e]==1:
-                turn_around_step[e]=1
+                turn_around_step[e]=0
         # ------------------------------------------------------------------
 
         # ------------------------------------------------------------------
