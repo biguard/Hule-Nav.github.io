@@ -98,3 +98,9 @@ python main_llm_vis.py --split val --eval 1 --auto_gpu_config 0 \
 ## Demo Video
 
 [video](https://sites.google.com/view/l3mvn)
+
+---
+
+## Hule-Nav.github.io
+
+This repository contains the code for the real-robot navigation experiments and related utilities.
